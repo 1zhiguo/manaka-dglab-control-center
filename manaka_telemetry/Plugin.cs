@@ -80,7 +80,8 @@ namespace ManakaDGLab.Telemetry
         internal float[] Caps = new float[] { 30, 30, 30, 30, 9, 9 };
         internal float[] Pulses = new float[6];
         internal long ReceivedAt;
-
+        // Replaced as a unit, so snapshots cannot mix two event datagrams.
+        internal EventHud Events = EventHud.Empty;
         internal HudStatus Copy()
         {
             return (HudStatus)MemberwiseClone();
@@ -95,6 +96,7 @@ namespace ManakaDGLab.Telemetry
         private static Thread _thread;
         private static bool _running;
         private static bool _loggedFirstPacket;
+        private static bool _loggedEventPacket;
         private static HudStatus _status = new HudStatus();
 
         internal static void Start()
@@ -153,10 +155,20 @@ namespace ManakaDGLab.Telemetry
                     }
 
                     HudStatus parsed;
-                    if (TryParse(Encoding.ASCII.GetString(payload), out parsed))
+                    string text = Encoding.UTF8.GetString(payload);
+                    if (text.StartsWith("MANAKA_EVENT_V", StringComparison.Ordinal))
+                    {
+                        ApplyEventPacket(text);
+                        continue;
+                    }
+                    if (TryParse(text, out parsed))
                     {
                         lock (Gate)
                         {
+                            if (_status != null)
+                            {
+                                parsed.Events = _status.Events;
+                            }
                             _status = parsed;
                         }
                         if (!_loggedFirstPacket)
@@ -181,6 +193,21 @@ namespace ManakaDGLab.Telemetry
             }
         }
 
+        private static void ApplyEventPacket(string value)
+        {
+            EventHud events = EventHud.Parse(value, Environment.TickCount64);
+            if (events == null) return;
+            lock (Gate)
+            {
+                if (_status == null) _status = new HudStatus();
+                _status.Events = events;
+                if (!_loggedEventPacket && events.Visible)
+                {
+                    _loggedEventPacket = true;
+                    Plugin.PluginLog.LogInfo("First HUD event line: " + events.ATitle + " " + events.AValue + " | " + events.BTitle + " " + events.BValue);
+                }
+            }
+        }
         private static bool TryParse(string value, out HudStatus status)
         {
             status = null;
@@ -590,6 +617,9 @@ namespace ManakaDGLab.Telemetry
                 bool pistonRandom;
                 int pistonEffective = PistonStateReader.ReadEffective(piston, player, out pistonRandom);
                 double currentRp = gameState != null ? gameState.CurrentRp : 0d;
+                // Monotonic "earned this session" counter; differentiating it
+                // gives the true RP/s, unlike CurrentRp which is a save snapshot.
+                double earnRp = gameState != null ? gameState.CurrentEarnThisTimeRp : 0d;
                 int exposeExp = gameState != null ? gameState.ExposeExp : 0;
                 int currentSaveSlot = SaveManager.CurrentSaveSlot;
 
@@ -597,6 +627,11 @@ namespace ManakaDGLab.Telemetry
                 bool gameOver = inGameManager != null
                     && inGameManager.TempInGameState != null
                     && inGameManager.TempInGameState.IsGameOver;
+                // CurrentRp is a snapshot that only moves on earn/apply; the
+                // per-second figure the game itself shows lives here.
+                float rpPerSec = inGameManager != null && inGameManager.TempInGameState != null
+                    ? inGameManager.TempInGameState.CurrentEarnThisTimePerSecRp
+                    : 0f;
                 int foundNpcId = -1;
 
                 bool watched = state != null
@@ -686,6 +721,8 @@ namespace ManakaDGLab.Telemetry
                     pistonEffective,
                     pistonRandom,
                     currentRp,
+                    rpPerSec,
+                    earnRp,
                     exposeExp,
                     currentSaveSlot,
                     gameOver,
@@ -743,6 +780,8 @@ namespace ManakaDGLab.Telemetry
             int pistonEffective,
             bool pistonRandom,
             double currentRp,
+            float rpPerSec,
+            double earnRp,
             int exposeExp,
             int currentSaveSlot,
             bool gameOver,
@@ -757,6 +796,7 @@ namespace ManakaDGLab.Telemetry
                 + "\"sequence\":" + sequence.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"monotonicMs\":" + monotonicMilliseconds.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"hudProtocol\":3,"
+                + "\"eventHudProtocol\":2,"
                 + "\"timeScale\":" + timeScale.ToString("0.000", CultureInfo.InvariantCulture) + ","
                 + "\"managedTimeScale\":" + managedTimeScale.ToString("0.000", CultureInfo.InvariantCulture) + ","
                 + "\"systemMenuOpen\":" + JsonBool(systemMenuOpen) + ","
@@ -782,6 +822,8 @@ namespace ManakaDGLab.Telemetry
                 + "\"pistonEffective\":" + pistonEffective.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"pistonRandom\":" + JsonBool(pistonRandom) + ","
                 + "\"currentRp\":" + currentRp.ToString("0.##", CultureInfo.InvariantCulture) + ","
+                + "\"rpPerSec\":" + rpPerSec.ToString("0.###", CultureInfo.InvariantCulture) + ","
+                + "\"earnRp\":" + earnRp.ToString("0.###", CultureInfo.InvariantCulture) + ","
                 + "\"exposeExp\":" + exposeExp.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"currentSaveSlot\":" + currentSaveSlot.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"gameOver\":" + JsonBool(gameOver) + ","

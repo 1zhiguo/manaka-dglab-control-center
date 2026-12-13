@@ -50,3 +50,15 @@ The original piston integer remains the selected mode (0 off, 1 slow, 2 medium, 
 ## Belt Knight HUD (0.5.2 / HUD V3)
 
 The game advertises hudProtocol=3. MANAKA_HUD_V3 retains V2 fields and appends Belt Knight move/vibration requested indices, caps and display pulses (six extra numeric fields before END). A separate show_booboop bit (128) controls both cells independently of Pulse/Opossum and their A/B filters. The new receiver accepts V1/V2/V3; the control center continues sending V2 to a game reporting V2. Belt Knight indices are 0..9, bounded by the configured cap, and are not physical feedback. Hiding its HUD cells does not change device authorization or output. Install the updated DLL with the game closed, then restart the game and source control center to see the new cells.
+
+## Event strip and failure countdown
+
+The game advertises `eventHudProtocol=2` separately from `hudProtocol=3`. Older games continue receiving the 14-field UTF-8 event packet. The new 19-field packet uses the same local UDP port 45680.
+
+```text
+MANAKA_EVENT_V2|seq|visible|punishing|seconds|aTitle|aValue|aMeta|bTitle|bValue|bMeta|nextSeconds|urgent|cause|remainingMs|durationMs|progressA|progressB|END
+```
+
+Both progress fields use 0–1000. The center overlay appears only for `failure` or `home`, with a positive remaining time and a visible failure box. `can-stop` affects the rate strip. The clock counts down locally between updates. Hiding the HUD, clearing the event, or receiving no new event packet for more than 500 ms hides the overlay. Older V1 senders can display both boxes but cannot identify the cause for the center overlay. All HUD feedback is display-only.
+
+The desktop HUD dialog has a local three-second preview. It runs without the game, a device, or a telemetry stream.

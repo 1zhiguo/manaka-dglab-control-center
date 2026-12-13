@@ -31,6 +31,8 @@ from manaka_pulse_routing import sanitize_sources, route_frame, heart_rate_bands
 from manaka_devices import audit as device_audit
 from manaka_devices.hud_settings import build_packet as build_hud_channels
 from manaka_dropin_importer import DropInModImporter
+from manaka_event_hud import build_packet as event_hud_packet
+from manaka_events import EventEngine, EventState, is_home_stage, sanitize as sanitize_events
 from manaka_9527_importer import Pack9527Error, Pack9527Importer
 from manaka_mod_manager import ManakaModManager, ModManagerError
 from manaka_trigger_engine import ManakaTriggerEngine, RollingPeakLimiter, TriggerFrame, clamp
@@ -962,6 +964,7 @@ class ControlCenterBackend(BooDeviceBackend):
     progressChanged = Signal()
     waveChanged = Signal()
     configChanged = Signal()
+    eventsChanged = Signal()
     logsChanged = Signal()
     toastRequested = Signal(str, str)
     exitRequested = Signal()
@@ -1001,6 +1004,15 @@ class ControlCenterBackend(BooDeviceBackend):
         self.game_hud_enabled_value = bool(self.saved.get("game_hud_enabled", True))
         self.hud_sequence = 0
         self.hud_last_sent = 0.0
+        self.event_hud_visible = False
+        self.event_settings_value = sanitize_events(self.saved.get("events"))
+        self.events = EventEngine(self.event_settings_value)
+        self.event_state = EventState()
+        self.ovc_punish_level = ""
+        self.event_output_active = True
+        self._event_emit_at = 0.0
+        self._rp_debug_at = 0.0
+        self.earn_rp_value = 0.0
         self.ui_last_telemetry_emit = 0.0
         self.ui_page_index = 0
         try:
@@ -1482,6 +1494,65 @@ class ControlCenterBackend(BooDeviceBackend):
     @Property(int, notify=configChanged)
     def hardCap(self) -> int:
         return self.hard_cap_value
+
+    @Property("QVariantMap", notify=eventsChanged)
+    def eventSettings(self):
+        return dict(self.event_settings_value)
+
+    @Property("QVariantMap", notify=eventsChanged)
+    def eventState(self):
+        state, settings = self.event_state, self.event_settings_value
+        rate = state.rp_rate
+        return {
+            "punishing": bool(state.punishing),
+            "remaining": round(float(state.remaining), 1),
+            "reason": state.reason,
+            "rpRate": None if rate is None else round(float(rate), 2),
+            "rp": round(float(self.current_rp_value), 2),
+            "rpStall": round(float(state.rp_stall), 1),
+            "failures": int(state.failures),
+            "returns": int(state.returns),
+            "groupEarned": round(state.group_earned + (state.outside_earned if state.outside else 0), 3),
+            "settledRp": state.settled_rp,
+            "atHome": bool(state.at_home),
+            "outside": bool(state.outside),
+            "outsideEarned": round(float(state.outside_earned), 1),
+            "lastTripEarned": round(float(state.last_trip_earned), 1),
+            "targetRp": settings["target_rp"],
+            "homeFailed": bool(state.home_rp_failed),
+            "canStop": bool(settings["can_stop"]),
+            "failure": bool(settings["failure"]),
+            "homeCheck": bool(settings["home_rp_check"]),
+        }
+
+    @Slot("QVariantMap", result=bool)
+    def saveEventSettings(self, values) -> bool:
+        clean = sanitize_events(values)
+        self.event_settings_value = clean
+        self.events.configure(clean)
+        self.event_state = self.events.state
+        update_config({"events": clean})
+        self.eventsChanged.emit()
+        self.configChanged.emit()
+        self._log(
+            "事件设置已保存：不刷RP就会死 "
+            + ("开" if clean["can_stop"] else "关")
+            + f"（<{clean['rp_rate']} RP/s 持续 {clean['rp_seconds']}s）"
+            + "，失败惩罚 " + ("开" if clean["failure"] else "关")
+            + f"（达到 {clean['failure_count']} 次）"
+            + (f"，每回家 {clean['trip_count']} 次累计需超过 {clean['target_rp']} RP" if clean["home_rp_check"] else "")
+            + f"，惩罚 {clean['punish_seconds']}s"
+        )
+        self._toast("事件设置已保存", "新的阈值立即生效")
+        return True
+
+    @Slot()
+    def resetEventCounters(self) -> None:
+        self.events.reset()
+        self.event_state = EventState()
+        self.eventsChanged.emit()
+        self._log("事件计数已清零")
+        self._toast("事件计数已清零", "累计时间与失败次数已重置")
 
     @Property(str, notify=configChanged)
     def waveMode(self) -> str:
@@ -2159,7 +2230,7 @@ class ControlCenterBackend(BooDeviceBackend):
 
     @Slot(int)
     def setActivePage(self, index: int) -> None:
-        self.ui_page_index = max(0, min(11, int(index)))
+        self.ui_page_index = max(0, min(12, int(index)))
         # Values continue updating while a page is hidden. Emit one snapshot on
         # entry so the newly visible page catches up without background churn.
         self.statusChanged.emit()
@@ -2177,6 +2248,8 @@ class ControlCenterBackend(BooDeviceBackend):
             self.ovcCatalogChanged.emit()
         elif self.ui_page_index == 5:
             self.progressChanged.emit()
+        elif self.ui_page_index == 12:
+            self.eventsChanged.emit()
 
     @Slot(str, result=bool)
     def selectLanAddress(self, address: str) -> bool:
@@ -3240,6 +3313,13 @@ class ControlCenterBackend(BooDeviceBackend):
             output_changed = True
         elif self.last_receive and time.monotonic() - self.last_receive >= STALE_SECONDS and not self.stale_reported:
             self.stale_reported = True
+            # Scene loads can stall the game thread. Cancel output immediately,
+            # then check continuity once the next datagram arrives.
+            self.events.suspend()
+            self.event_state = self.events.state
+            self.event_output_active = False
+            self.ovc_punish_level = ""
+            self.eventsChanged.emit()
             self.telemetry_status_value = "等待游戏数据"
             self._enter_safety_idle("telemetry-stale")
             self._show_frame(self.engine.force_safe_cut("telemetry-stale"))
@@ -3335,6 +3415,27 @@ class ControlCenterBackend(BooDeviceBackend):
         except OSError:
             # HUD is optional and must never interrupt output or telemetry.
             pass
+        self._publish_event_hud(fresh)
+
+    def _publish_event_hud(self, fresh: bool) -> None:
+        """Second, tiny datagram: the two independent event boxes for the HUD."""
+        settings = self.event_settings_value
+        if self.hud_socket is None:
+            return
+        enabled = bool(settings["can_stop"] or settings["failure"])
+        visible = bool(self.game_hud_enabled_value and fresh and enabled and settings["hud"])
+        if not visible and not self.event_hud_visible:
+            return
+        packet = event_hud_packet(
+            self.hud_sequence, settings, self.event_state, visible,
+            protocol=self.last_packet.get("eventHudProtocol", 1),
+            active=self.event_output_active and not self.safety_wait_reason,
+        )
+        try:
+            self.hud_socket.sendto(packet.encode("utf-8"), (UDP_HOST, HUD_PORT))
+            self.event_hud_visible = visible
+        except OSError:
+            pass
 
     def _handle_dglab_event(self, payload: dict) -> None:
         event = str(payload.get("event", ""))
@@ -3376,6 +3477,28 @@ class ControlCenterBackend(BooDeviceBackend):
             self.device_status_value = "蓝牙连接不可用" if self.socket_protocol == "ble" else "Socket 连接不可用"
             self._log(str(payload.get("detail", "未知 Socket 错误")))
 
+    def _sync_event_session(self, packet: dict, game_ms: int, received_at: float) -> None:
+        if not self.last_packet:
+            return
+        seq, prev = packet.get("sequence"), self.last_packet.get("sequence")
+        numbered = type(seq) is int and type(prev) is int
+        different_slot = packet.get("currentSaveSlot") != self.last_packet.get("currentSaveSlot")
+        restarted = ((numbered and seq < prev) or
+                     (self.last_game_ms is not None and game_ms < self.last_game_ms))
+        gap = self.stale_reported or (self.last_receive and received_at - self.last_receive >= STALE_SECONDS)
+        if not (different_slot or restarted or gap):
+            return
+        if (not different_slot and not restarted and numbered and seq == prev + 1
+                and self.last_game_ms is not None and 0 < game_ms - self.last_game_ms <= 5000):
+            self.events.suspend()
+        else:
+            # A held alert on the first frame of a new session is not a fresh edge.
+            self.events.reset(game_over=bool(packet.get("gameOver")),
+                              alert=float(packet.get("maxNpcAlert", 0.0) or 0.0))
+            self._log("事件会话已重置：" + ("存档切换" if different_slot else "遥测不连续"))
+        self.event_state = self.events.state
+        self._event_emit_at = 0.0
+
     def _on_telemetry(self, packet: dict) -> None:
         now = time.monotonic()
         arrival = packet.get("_received_monotonic", now)
@@ -3388,6 +3511,7 @@ class ControlCenterBackend(BooDeviceBackend):
                                 queued_messages=self.messages.qsize())
         hud_version_changed = not self.last_packet or self.last_packet.get("hudProtocol") != packet.get("hudProtocol")
         game_ms = int(packet.get("monotonicMs", 0) or 0)
+        self._sync_event_session(packet, game_ms, received_at)
         dt = 0.1 if self.last_game_ms is None else max(0.0, min(0.5, (game_ms - self.last_game_ms) / 1000.0))
         self.last_game_ms = game_ms
         self.last_receive = received_at
@@ -3408,8 +3532,10 @@ class ControlCenterBackend(BooDeviceBackend):
             self.configChanged.emit()
             self.ovcCatalogChanged.emit()
         self.current_rp_value = float(packet.get("currentRp", self.current_rp_value) or 0)
+        self.earn_rp_value = float(packet.get("earnRp", self.earn_rp_value) or 0)
         self.expose_exp_value = int(packet.get("exposeExp", self.expose_exp_value) or 0)
         self.current_save_slot_value = int(packet.get("currentSaveSlot", self.current_save_slot_value))
+        self._tick_events(frame, packet)
         if not self.pending_progress_id:
             self.progress_editor_status_value = (
                 f"已读取手动存档槽位 {self.current_save_slot_value}"
@@ -3450,6 +3576,72 @@ class ControlCenterBackend(BooDeviceBackend):
             self.progress_editor_status_value = "写入失败：" + message
             self._log("存档修改失败：" + message)
             self._toast("修改失败", message)
+
+    def _tick_events(self, frame: TriggerFrame, packet: dict) -> None:
+        """Run the event rules once per telemetry packet."""
+        now = time.monotonic()
+        stage = str(packet.get("stage", "") or "").strip()
+        at_home = is_home_stage(stage)
+        playable = not frame.safe_cut and self.telemetryOnline
+        active = playable and not at_home
+        # tick mutates the same EventState instance, so snapshot the edges first.
+        was_punishing = self.event_state.punishing
+        previous_failures = self.event_state.failures
+        # Differentiate the game's monotonic "earned this session" counter; the
+        # save snapshot (currentRp) does not move while playing, and the game's
+        # own per-second field is itself a running total on this build.
+        rate_input = self.earn_rp_value if "earnRp" in packet else self.current_rp_value
+        state = self.events.tick(now, rate_input, bool(packet.get("gameOver")),
+                                 active=active, alert=float(packet.get("maxNpcAlert", 0.0) or 0.0),
+                                 stage=stage,
+                                 earn_rp=(self.earn_rp_value if "earnRp" in packet else None))
+        settings = self.event_settings_value
+        self.event_state = state
+        # The one punishment allowed inside the private home is the failed
+        # home-return quota; everything else is silenced there.
+        home_shock = bool(state.punishing and state.reason == "home")
+        self.event_output_active = bool(playable and (not at_home or home_shock))
+        if state.failures > previous_failures:
+            reason = "游戏失败或 NPC 警觉度满"
+            self._log(f"失败计数：{state.failures}/{settings['failure_count']}（{reason}）")
+        if settings["can_stop"] and not at_home and now - self._rp_debug_at >= 1.0:
+            # Kept as an audit trail: proves whether the game really moves RP.
+            self._rp_debug_at = now
+            device_audit.record("events.rp", rp=round(self.current_rp_value, 2),
+                                earn=round(self.earn_rp_value, 3),
+                                rate=None if state.rp_rate is None else round(state.rp_rate, 3),
+                                stall=round(state.rp_stall, 2), stage=stage)
+        self.ovc_punish_level = (
+            str(settings["ovc_level"])
+            if state.punishing and settings["ovc"] and self.event_output_active else ""
+        )
+        if state.merged_reason:
+            label = "回家 RP 未达标" if state.merged_reason == "home" else "失败惩罚"
+            self._log(f"事件合并：{label}，保留原结束时间")
+        elif state.punishing and not was_punishing:
+            label = {"can-stop": "不刷 RP 就会死", "home": "回家 RP 未达标"}.get(state.reason, "失败惩罚")
+            seconds = int(settings["punish_seconds"])
+            self._log(f"事件触发：{label}，惩罚 {seconds} 秒")
+            self._toast("进入惩罚时间", f"{label} · {seconds} 秒")
+        elif was_punishing and not state.punishing:
+            self._log("惩罚结束，恢复常规输出")
+        if state.merged_reason or state.punishing != was_punishing or now - self._event_emit_at >= 0.1:
+            self._event_emit_at = now
+            self.eventsChanged.emit()
+
+    def _event_punishment(self):
+        """Waveform and strength forced while a punishment is running."""
+        settings = self.event_settings_value
+        state = self.event_state
+        if not state.punishing or not settings["coyote"]:
+            return None
+        if not getattr(self, "event_output_active", True):
+            return None
+        if not (self.auto_output_enabled and self.device_connected_value):
+            return None
+        wave = self._waveform_from_key(str(settings["wave"]))
+        strength = min(float(settings["strength"]), float(self.hard_cap_value))
+        return wave, strength
 
     def _show_frame(self, frame: TriggerFrame) -> None:
         self.current_source_frame = frame
@@ -3496,6 +3688,17 @@ class ControlCenterBackend(BooDeviceBackend):
             # Do not count theoretical values while the device is disconnected
             # or manual output pause is active; the limiter follows real output.
             self.peak_limiter.reset()
+        # A safety cut can also originate outside tick (e.g. stale telemetry).
+        punishment = None if frame.safe_cut else self._event_punishment()
+        if punishment is not None:
+            punished_wave, punished_strength = punishment
+            if punished_wave is not None:
+                if self.current_wave_a is not punished_wave or self.current_wave_b is not punished_wave:
+                    self.current_wave_a = self.current_wave_b = punished_wave
+                    self.waveChanged.emit()
+                wave_a = wave_b = punished_wave
+            self.current_output_a = punished_strength
+            self.current_output_b = punished_strength
         if self.auto_output_enabled and self.bridge is not None:
             self.bridge.update_auto_outputs(
                 self.current_output_a if wave_a else 0,

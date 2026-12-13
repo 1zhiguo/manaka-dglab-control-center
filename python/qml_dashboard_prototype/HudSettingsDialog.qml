@@ -13,8 +13,14 @@ Dialog {
     readonly property var anchorKeys:["game_safe","top_left","top_center","top_right","bottom_left","bottom_center","bottom_right","custom"]
     function tr(zh,en){return backend.language==="en"?en:zh}
     function openSettings(){draft=JSON.parse(JSON.stringify(backend.hudSettings));open()}
+    onClosed: eventPreview.stop()
     function change(key,value){let p=Object.assign({},draft);p[key]=value;draft=p}
     background:Rectangle{color:dialog.theme.panel;radius:22;border.color:dialog.theme.border}
+    component HudButton: WorkbenchButton {
+        theme: dialog.theme
+        implicitHeight: 36
+        implicitWidth: Math.max(76, contentItem.implicitWidth + 30)
+    }
     component Setting: RowLayout {
         required property string optionKey
         required property string label
@@ -34,16 +40,32 @@ Dialog {
     }
     contentItem:ColumnLayout {
         spacing:14
-        RowLayout {Layout.fillWidth:true;Label{text:dialog.tr("HUD 显示设置","HUD Display Settings");color:dialog.theme.fg;font.pixelSize:22;font.bold:true;Layout.fillWidth:true} Button{text:dialog.tr("关闭","Close");onClicked:dialog.close()}}
+        RowLayout {Layout.fillWidth:true;Label{text:dialog.tr("HUD 显示设置","HUD Display Settings");color:dialog.theme.fg;font.pixelSize:22;font.bold:true;Layout.fillWidth:true} HudButton{text:dialog.tr("关闭","Close");onClicked:dialog.close()}}
         ScrollView {
             Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
             ColumnLayout {
                 width:parent.width;spacing:14
-                Label{text:dialog.tr("仅显示预览，不发送设备输出","Display preview only — no device output");color:dialog.theme.muted}
+                RowLayout {
+                    Layout.fillWidth:true
+                    Label {
+                        Layout.fillWidth:true; wrapMode:Text.Wrap; color:dialog.theme.muted
+                        text:dialog.tr("事件和波形示例，不发送设备输出","Sample events and waveforms. No device output.")
+                    }
+                    HudButton {
+                        objectName: "previewFailureCountdown"
+                        fillColor: Qt.alpha(dialog.theme.accent, .14)
+                        labelColor: dialog.theme.accent
+                        text:dialog.tr("预览失败倒计时","Preview failure countdown")
+                        onClicked:eventPreview.play()
+                    }
+                }
                 Label{Layout.fillWidth:true;text:backend.hudPluginHint;color:dialog.theme.amber;wrapMode:Text.Wrap;font.pixelSize:12}
-                Rectangle {
-                    Layout.fillWidth:true;Layout.preferredHeight:125;radius:14;color:"#24182E";border.color:dialog.theme.border;clip:true
-                    ManakaHudPreview{anchors.centerIn:parent;width:Math.min(parent.width-20,((dialog.draft.show_booboop?1044:696)*(dialog.draft.scale||100)/100));height:Math.min(108,72*(dialog.draft.scale||100)/100);options:dialog.draft}
+                EventHudPreview {
+                    id:eventPreview
+                    Layout.fillWidth:true
+                    Layout.preferredHeight: Math.ceil(active ? 2 * (139 * factor + 73 * centerFactor + 23) : 139 * factor + 28)
+                    options:dialog.draft
+                    english:backend.language === "en"
                 }
                 Setting{optionKey:"scale";label:dialog.tr("HUD 大小","HUD Size");minimum:60;maximum:180;step:10}
                 Setting{optionKey:"opacity";label:dialog.tr("背景不透明度","Background Opacity");minimum:0;maximum:100;step:5}
@@ -65,10 +87,10 @@ Dialog {
             }
         }
         RowLayout{Layout.fillWidth:true
-            Button{text:dialog.tr("恢复默认","Defaults");onClicked:dialog.draft={scale:100,opacity:35,anchor:"game_safe",x:30,y:96,show_pulse:true,show_ovc:true,show_a:true,show_b:true,show_numbers:true,show_status:true,show_waveforms:true,show_booboop:true}}
+            HudButton{text:dialog.tr("恢复默认","Defaults");onClicked:dialog.draft={scale:100,opacity:35,anchor:"game_safe",x:30,y:96,show_pulse:true,show_ovc:true,show_a:true,show_b:true,show_numbers:true,show_status:true,show_waveforms:true,show_booboop:true}}
             Item{Layout.fillWidth:true}
-            Button{text:dialog.tr("取消","Cancel");onClicked:dialog.close()}
-            Button{text:dialog.tr("应用并保存","Apply & Save");enabled:dialog.draft.show_booboop||((dialog.draft.show_pulse||dialog.draft.show_ovc)&&(dialog.draft.show_a||dialog.draft.show_b));onClicked:if(backend.saveHudSettings(dialog.draft))dialog.close()}
+            HudButton{text:dialog.tr("取消","Cancel");onClicked:dialog.close()}
+            HudButton{highlighted:true;text:dialog.tr("应用并保存","Apply & Save");enabled:dialog.draft.show_booboop||((dialog.draft.show_pulse||dialog.draft.show_ovc)&&(dialog.draft.show_a||dialog.draft.show_b));onClicked:if(backend.saveHudSettings(dialog.draft))dialog.close()}
         }
     }
 }

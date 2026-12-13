@@ -27,7 +27,7 @@ ApplicationWindow {
         const languageDependency = backend.language
         return backend.translate(source)
     }
-    property var pageTitles: [t("实时仪表盘"), t("设备与游戏"), t("个性化范围"), t("波形工作台"), t("负鼠工作台"), t("存档工具"), t("Mod 管理器"), t("创意工坊"), t("NPC 语音"), t("事件记录"), t("设置"), t("腰带骑士工作台")]
+    property var pageTitles: [t("实时仪表盘"), t("设备与游戏"), t("个性化范围"), t("波形工作台"), t("负鼠工作台"), t("存档工具"), t("Mod 管理器"), t("创意工坊"), t("NPC 语音"), t("事件记录"), t("设置"), t("腰带骑士工作台"), t("事件")]
     property var pageSubtitles: [
         t("游戏状态、心率与设备输出总览"),
         t("安装游戏插件，选择 Socket 或蓝牙直连"),
@@ -40,7 +40,8 @@ ApplicationWindow {
         "",
         t("检查连接、安全归零和游戏事件"),
         t("外观、语言与通用偏好"),
-        t("游戏活塞联动与独立动作档位")
+        t("游戏活塞联动与独立动作档位"),
+        t("RP 停滞与失败次数触发的惩罚事件")
     ]
 
     // Cover-inspired: plum-gray surfaces, silver text, rose-magenta highlights.
@@ -417,6 +418,7 @@ ApplicationWindow {
                 NavItem { targetPage: 3; iconText: "〰"; label: root.t("波形工作台") }
                 NavItem { targetPage: 4; iconText: "≈"; label: root.t("负鼠工作台") }
                 NavItem { targetPage: 11; iconText: "↔"; label: root.t("腰带骑士工作台") }
+                NavItem { targetPage: 12; iconText: "⚡"; label: root.t("事件") }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 7; Layout.bottomMargin: 7; color: root.border }
                 NavItem { targetPage: 5; iconText: "✦"; label: root.t("存档工具") }
                 NavItem { targetPage: 6; iconText: "⬡"; label: root.t("Mod 管理器") }
@@ -1717,6 +1719,7 @@ ApplicationWindow {
 
                     SettingsPage { theme: root; onHudSettingsRequested: hudSettingsDialog.openSettings(); onTutorialRequested: onboardingDialog.openFromStart() }
                     BooBoopWorkbench { theme:root }
+                    EventWorkbench { theme: root }
                 }
             }
         }
