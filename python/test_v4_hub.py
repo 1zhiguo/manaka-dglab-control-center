@@ -186,7 +186,11 @@ class V4HubTests(unittest.IsolatedAsyncioTestCase):
         backend.auto_output_enabled = False
         with patch.object(v4_integration.audit, "record"):
             backend._auto_select_new_v4_devices(self.hub.devices_snapshot())
-        await self.until(lambda:self.coyote.selected_slot_id == "coyote" and self.coyote._selection_task is not None and self.coyote._selection_task.done())
+        # The transport detaches its selection task on entering the waiting
+        # state. Check the published transition, not that transient handle.
+        await self.until(lambda: bool(self.role_events("coyote", "waiting")))
+        self.assertEqual(self.coyote.selected_slot_id, "coyote")
+        self.assertEqual(self.role_events("coyote", "waiting")[-1]["slot_id"], "coyote")
         self.assertFalse(self.coyote.connected)
         self.assertFalse(self.coyote._auto_enabled)
         self.assertEqual(self.nonzero(), [])

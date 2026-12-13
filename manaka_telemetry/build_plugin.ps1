@@ -64,6 +64,7 @@ $response = @(
 $response += $references | ForEach-Object { "/reference:`"$_`"" }
 $response += "`"$(Join-Path $scriptDir 'Plugin.cs')`""
 $response += "`"$(Join-Path $scriptDir 'HudCanvas.cs')`""
+$response += "`"$(Join-Path $scriptDir 'EventHud.cs')`""
 $response += "`"$(Join-Path $scriptDir 'VibratorStateReader.cs')`""
 $response += "`"$(Join-Path $scriptDir 'PistonStateReader.cs')`""
 

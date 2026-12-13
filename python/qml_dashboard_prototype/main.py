@@ -35,6 +35,7 @@ PAGE_SCREENSHOT_NAMES = (
     "event-log",
     "settings",
     "booboop",
+    "events",
 )
 
 
